@@ -37,24 +37,24 @@ func TestEnvGetSetAndPath(t *testing.T) {
 		t.Fatalf("list = %q", got)
 	}
 
-	out := mustRun(t, "", "env", "-s", "byz-pay", "PORT=8240")
+	out := mustRun(t, "8240\n", "env", "-s", "byz-pay", "PORT", "--stdin")
 	if !strings.Contains(out, "PORT changed in "+payEnv) || !strings.Contains(out, "sudo supervisorctl restart byz-pay") {
 		t.Fatalf("set:\n%s", out)
 	}
 	if got := mustRun(t, "", "env", "-s", "byz-pay", "PORT"); got != "8240\n" {
 		t.Fatalf("after set = %q", got)
 	}
-	if out := mustRun(t, "", "env", "-s", "byz-pay", "PORT=8240"); !strings.Contains(out, "already has that value") {
+	if out := mustRun(t, "8240\n", "env", "-s", "byz-pay", "PORT", "--stdin"); !strings.Contains(out, "already has that value") {
 		t.Fatalf("same value:\n%s", out)
 	}
-	if out := mustRun(t, "", "env", "-s", "byz-pay", "NEW_KEY=a b"); !strings.Contains(out, "NEW_KEY added") {
+	if out := mustRun(t, "a b\n", "env", "-s", "byz-pay", "NEW_KEY", "--stdin"); !strings.Contains(out, "NEW_KEY added") {
 		t.Fatalf("add:\n%s", out)
 	}
 	if got := mustRun(t, "", "env", "-s", "byz-pay", "NEW_KEY"); got != "a b\n" {
 		t.Fatalf("spaced value = %q", got)
 	}
-	// A value with = in it keeps everything after the first =.
-	mustRun(t, "", "env", "-s", "byz-pay", "KEYS=k1:abc==")
+	// A value with = in it is the stdin line, not a KEY=VALUE argument.
+	mustRun(t, "k1:abc==\n", "env", "-s", "byz-pay", "KEYS", "--stdin")
 	if got := mustRun(t, "", "env", "-s", "byz-pay", "KEYS"); got != "k1:abc==\n" {
 		t.Fatalf("= value = %q", got)
 	}
@@ -116,8 +116,9 @@ func TestEnvRefusals(t *testing.T) {
 		{"no service", []string{"env", "PORT"}, "which service?"},
 		{"no env file", []string{"env", "-s", "empty", "PORT"}, "no env file for empty"},
 		{"unknown key", []string{"env", "-s", "byz-pay", "NOPE"}, "NOPE is not set"},
-		{"bad key", []string{"env", "-s", "byz-pay", "1BAD=x"}, "not a valid key"},
+		{"bad key", []string{"env", "-s", "byz-pay", "1BAD"}, "not a valid key"},
 		{"path escape", []string{"env", "-s", "../etc", "PORT"}, "not a service name"},
+		{"key equals value", []string{"env", "-s", "byz-pay", "PORT=1"}, "--stdin"},
 	}
 	for _, c := range cases {
 		_, err := run(t, "", c.args...)

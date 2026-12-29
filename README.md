@@ -73,8 +73,12 @@ byz --profile dev login --email you@example.com        # password prompted
 `byz login` signs in to the profile's IAM through its login client and saves
 the token in `~/.byz/credentials.json` (mode 600) under the profile's name.
 One token per profile. A token is looked up by profile name only, and byz
-refuses to send it unless its `iss` is the profile's issuer and it has not
-expired. A dev token is never attached to a prod request.
+refuses to send it unless its `iss` is the profile's issuer, it has an `exp`
+still in the future, and (for operator commands) its `client_id` is that
+profile's login client, `byz-admin`. A pay service token is checked for `iss`
+and `exp` only: its `client_id` is the org's confidential client. A dev token
+is never attached to a prod request. Profile URLs are `https`, except `http`
+on localhost. The issuer's host must be the IAM host.
 
 `byz logout` forgets the profile's token.
 
@@ -86,32 +90,41 @@ byz login [--email] [--password-stdin] | logout | whoami
 
 byz org list | show <id|slug> | create --name [--slug]
 byz tenant list --org <id|slug>
-byz user create --org <id|slug> [--tenant <id|slug>] --email [--name]
-                [--password-file F | --password-stdin]          (prompted when neither)
+byz user password --org <id|slug> --user <uuid>
+                  [--password-file F | --password-stdin]        (prompted when neither)
 
 byz client list   --org <id|slug>
 byz client show   --org <id|slug> <client-id>
 byz client create --org <id|slug> --client-id --name [--type confidential|public]
                   [--tenant] [--app-base-url] [--secret-file F [--force]]
 byz client update --org <id|slug> <client-id> --app-base-url URL
+byz client rotate-secret --org <id|slug> <client-id> --secret-file F [--force]
 
 byz email sender set  --org <id|slug> --provider mailersend|sendgrid --from-email [--from-name]
                       [--brand-name] (--key-file F | --key-stdin)
 byz email sender show --org <id|slug>
 
 byz pay config set  --client-id --secret-file F (--secret-key-file F | --secret-key-stdin)
-                    [--mode test|live] [--publishable-key pk_...] [--webhook-secret-file F] [--tenant]
+                    [--mode test|live] [--yes] [--publishable-key pk_...] [--webhook-secret-file F] [--tenant]
 byz pay config list --client-id --secret-file F
 
-byz env [KEY | KEY=VALUE | path] [-s service] [--dir D] [--file F] [--stdin]
+byz env [KEY | path] [-s service] [--dir D] [--file F] [--stdin]
 ```
+
+There is no command that deletes an org, a client, a tenant, or a user.
+Create and update only. `email sender set`, `pay config set`, and `byz env`
+overwrite the current value; that is an update. `byz env` keeps the previous
+file as `<file>.bak`, which is a full copy.
 
 Secrets never come from a flag value and are never printed:
 
 - IAM returns a confidential client's secret once. `client create` writes it to
   `--secret-file` (a new file, mode 600) and prints only the path.
   `client show` cannot print it: IAM does not return it again.
-- `user create` takes the password from a prompt, a file or stdin.
+- `user password` takes the new password from a prompt, a file or stdin.
+  There is no user-create command: the deployed IAM has no such route.
+- `client rotate-secret` writes the new secret to a new `--secret-file`
+  (mode 600) and prints only the path.
 - `email sender set` reads the provider key from a file or stdin. The read-back
   shows `keyHint`, `fromEmail` and `fromName` only.
 - `pay config set` reads the Stripe secret key from a file or stdin. The
@@ -125,10 +138,12 @@ file directly. It needs no profile and makes no network call.
 ```text
 byz env                    list the keys the file sets (names only)
 byz env KEY                print KEY's value
-byz env KEY=VALUE          set KEY
-byz env KEY --stdin        set KEY to stdin's first line (keeps a secret out of shell history)
+byz env KEY --stdin        set KEY to stdin's first line
 byz env path               print the env file's full path
 ```
+
+A value is never `KEY=VALUE` on the command line. That would put it in shell
+history. `--stdin` reads the first line.
 
 The file is `--file`, else the service's file under `--dir` (default
 `/opt/services`, or `$BYZ_SERVICES_DIR`): `<dir>/<service>/<service>.env`, then
@@ -138,7 +153,7 @@ else the folder you are in when it is under `<dir>`:
 ```bash
 cd /opt/services/byz-pay
 sudo byz env PORT                 # 8231
-sudo byz env PAY_DEFAULT_MODE=live
+printf '%s\n' test | sudo byz env PAY_DEFAULT_MODE --stdin
 sudo byz env -s iam path          # /opt/services/iam/iam.env or /opt/services/iam/.env
 ```
 
@@ -158,7 +173,11 @@ byz-pay accepts provider keys only from a service (`client_credentials`) token
 and saves them under that token's org. An operator token is refused. So
 `byz pay config` signs in as the org's confidential client through the
 profile's IAM, using the `--secret-file` that `client create` wrote, then calls
-the profile's pay URL:
+the profile's pay URL.
+
+The dev profile refuses a live Stripe key (`--mode live`, or a secret that
+starts with `sk_live_` or `rk_live_`) before any pay call. Any other profile
+saves a live key only when `--yes` is passed.
 
 ```bash
 byz --profile dev client create --org swell --client-id swell-api --name "Swell API" --secret-file ./swell-api.secret
@@ -174,8 +193,8 @@ byz --profile dev pay config set --client-id swell-api --secret-file ./swell-api
 | `whoami` | IAM `GET /api/v1/admin/iam/ping` |
 | `org` | IAM `GET`/`POST /api/v1/admin/iam/orgs` |
 | `tenant list` | IAM `GET /api/v1/admin/iam/orgs/{orgId}/tenants` |
-| `user create` | IAM `POST /api/v1/admin/iam/orgs/{orgId}/users` (needs byz-iam `feat/admin-org-user`) |
-| `client` | IAM `GET`/`POST /api/v1/admin/iam/orgs/{orgId}/clients`, `PATCH .../clients/{id}` |
+| `user password` | IAM `POST /api/v1/admin/iam/orgs/{orgId}/users/{userId}/password` |
+| `client` | IAM `GET`/`POST /api/v1/admin/iam/orgs/{orgId}/clients`, `PATCH .../clients/{id}`, `POST .../clients/{id}/rotate-secret` |
 | `email sender` | notifications `GET`/`POST /api/v1/admin/email-config` |
 | `pay config` | IAM `POST /api/v1/oauth/token`, then pay `GET`/`POST /api/v1/provider-configs` |
 
@@ -183,10 +202,10 @@ byz never opens a database.
 
 ## Not here yet
 
-- Rotating a client secret. IAM has `POST .../clients/{id}/rotate-secret`; a
-  `byz client rotate-secret` that writes to a new `--secret-file` is the next
-  command to add.
 - The first operator on a fresh IAM. That stays a one-time local bootstrap.
+  Every install still needs a public `byz-admin` client before `byz login` works.
+- IAM itself does not yet reject an admin call whose token was issued to some
+  other client. byz refuses to send such a token. The server should too.
   After it, `byz login` and IAM's operator create endpoint cover the rest.
 - `notifications.dev.byzantineapp.dev` has no DNS record or certificate yet, so
   `email` commands on the dev profile fail until it does.

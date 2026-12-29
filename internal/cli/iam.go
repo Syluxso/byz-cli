@@ -50,7 +50,7 @@ func resolveOrg(ctx context.Context, iam *api.Client, ref string) (*api.Org, err
 
 // ── org ──────────────────────────────────────────────────────────────────────
 
-var orgCmd = &cobra.Command{Use: "org", Short: "IAM organizations: one per product"}
+var orgCmd = &cobra.Command{Use: "org", Short: "IAM organizations: one per product", Args: cobra.NoArgs, RunE: refuseUnknown}
 
 var orgListCmd = &cobra.Command{
 	Use:   "list",
@@ -128,7 +128,7 @@ func inactive(active bool) string {
 
 // ── client ───────────────────────────────────────────────────────────────────
 
-var clientCmd = &cobra.Command{Use: "client", Short: "IAM clients of an org: public (browser) or confidential (API process)"}
+var clientCmd = &cobra.Command{Use: "client", Short: "IAM clients of an org: public (browser) or confidential (API process)", Args: cobra.NoArgs, RunE: refuseUnknown}
 
 var clientOrg string
 
@@ -211,16 +211,13 @@ once. byz writes it to --secret-file (mode 600, a new file) and never prints it.
 		// renamed over --secret-file only once the secret is in it, so a
 		// failed create leaves an existing file alone.
 		var secret *os.File
-		tmpPath := clientSecretFile + ".byz-tmp"
+		tmpPath := ""
 		if typ == "confidential" {
-			if _, err := os.Lstat(clientSecretFile); err == nil && !clientForce {
-				return fmt.Errorf("%s exists; pick a new path or pass --force", clientSecretFile)
-			}
-			f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+			f, tmp, err := claimSecretFile(clientSecretFile, clientForce)
 			if err != nil {
-				return fmt.Errorf("cannot claim a file for the secret: %w", err)
+				return err
 			}
-			secret = f
+			secret, tmpPath = f, tmp
 		}
 		cleanup := func() {
 			if secret != nil {
@@ -250,25 +247,23 @@ once. byz writes it to --secret-file (mode 600, a new file) and never prints it.
 			cleanup()
 			return err
 		}
+		wroteSecret := false
 		if secret != nil {
 			if c.ClientSecret == "" {
 				cleanup()
 				return errors.New("IAM created the client but returned no secret; nothing written")
 			}
-			_, werr := secret.WriteString(c.ClientSecret + "\n")
-			cerr := secret.Close()
-			if werr != nil || cerr != nil {
-				return fmt.Errorf("client %s created, but writing the secret failed (%v %v); it is lost, rotate it", c.ClientID, werr, cerr)
+			if err := commitSecretFile(secret, tmpPath, clientSecretFile, c.ClientSecret, c.ClientID, "created"); err != nil {
+				secret = nil
+				return err
 			}
-			if err := os.Rename(tmpPath, clientSecretFile); err != nil {
-				return fmt.Errorf("client %s created; its secret is in %s because moving it to %s failed: %w", c.ClientID, tmpPath, clientSecretFile, err)
-			}
-			os.Chmod(clientSecretFile, 0o600)
+			secret = nil
+			wroteSecret = true
 		}
 		c.ClientSecret = ""
 		fmt.Fprintf(cmd.OutOrStdout(), "created client in org %s\n", o.Slug)
 		printClient(cmd, c)
-		if secret != nil {
+		if wroteSecret {
 			fmt.Fprintf(cmd.OutOrStdout(), "  secret      written to %s\n", clientSecretFile)
 		}
 		return nil
@@ -306,6 +301,94 @@ var clientUpdateCmd = &cobra.Command{
 	},
 }
 
+var clientRotateCmd = &cobra.Command{
+	Use:   "rotate-secret <client-id>",
+	Short: "Rotate a confidential client's secret into a new --secret-file",
+	Long: `Asks IAM to mint a new secret for a confidential client and writes it to
+--secret-file (mode 600, a new file). The secret is never printed. The old
+secret stops working once IAM answers.
+
+  byz --profile dev client rotate-secret --org swell swell-api --secret-file ./swell-api.secret.new`,
+	Args: cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if clientSecretFile == "" {
+			return errors.New("--secret-file is required: IAM shows the new secret once and byz does not print it")
+		}
+		secret, tmpPath, err := claimSecretFile(clientSecretFile, clientForce)
+		if err != nil {
+			return err
+		}
+		cleanup := func() {
+			secret.Close()
+			os.Remove(tmpPath)
+		}
+		_, iam, err := iamAs(cmd)
+		if err != nil {
+			cleanup()
+			return err
+		}
+		ctx := context.Background()
+		o, err := resolveOrg(ctx, iam, clientOrg)
+		if err != nil {
+			cleanup()
+			return err
+		}
+		c, err := findClient(ctx, iam, o.ID, args[0])
+		if err != nil {
+			cleanup()
+			return err
+		}
+		c, err = iam.RotateClientSecret(ctx, o.ID, c.ID)
+		if err != nil {
+			cleanup()
+			return err
+		}
+		if c.ClientSecret == "" {
+			cleanup()
+			return errors.New("IAM rotated the secret but returned none; nothing written")
+		}
+		if err := commitSecretFile(secret, tmpPath, clientSecretFile, c.ClientSecret, c.ClientID, "rotated"); err != nil {
+			return err
+		}
+		c.ClientSecret = ""
+		fmt.Fprintf(cmd.OutOrStdout(), "rotated secret for client %s in org %s\n", c.ClientID, o.Slug)
+		printClient(cmd, c)
+		fmt.Fprintf(cmd.OutOrStdout(), "  secret      written to %s\n", clientSecretFile)
+		return nil
+	},
+}
+
+// claimSecretFile reserves a new mode-600 file beside path. An existing
+// path is left alone unless force is set. The caller writes the secret and
+// then renames, so a failed API call never replaces a file that is already there.
+func claimSecretFile(path string, force bool) (*os.File, string, error) {
+	if _, err := os.Lstat(path); err == nil && !force {
+		return nil, "", fmt.Errorf("%s exists; pick a new path or pass --force", path)
+	}
+	tmp := path + ".byz-tmp"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return nil, "", fmt.Errorf("cannot claim a file for the secret: %w", err)
+	}
+	return f, tmp, nil
+}
+
+func commitSecretFile(f *os.File, tmp, path, secret, clientID, verb string) error {
+	_, werr := f.WriteString(secret + "\n")
+	cerr := f.Close()
+	if werr != nil || cerr != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("client %s %s, but writing the secret failed (%v %v); it is lost, rotate it", clientID, verb, werr, cerr)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return fmt.Errorf("client %s %s; its secret is in %s because moving it to %s failed: %w", clientID, verb, tmp, path, err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		return fmt.Errorf("client %s %s; secret is in %s but chmod 600 failed: %w", clientID, verb, path, err)
+	}
+	return nil
+}
+
 func findClient(ctx context.Context, iam *api.Client, orgID, ref string) (*api.IAMClient, error) {
 	list, err := iam.ListClients(ctx, orgID)
 	if err != nil {
@@ -331,18 +414,20 @@ func init() {
 	orgCreateCmd.Flags().StringVar(&orgSlug, "slug", "", "org slug (IAM derives one from the name when empty)")
 	orgCmd.AddCommand(orgListCmd, orgShowCmd, orgCreateCmd)
 
-	for _, c := range []*cobra.Command{clientListCmd, clientShowCmd, clientCreateCmd, clientUpdateCmd} {
+	for _, c := range []*cobra.Command{clientListCmd, clientShowCmd, clientCreateCmd, clientUpdateCmd, clientRotateCmd} {
 		c.Flags().StringVar(&clientOrg, "org", "", "org id or slug (required)")
 	}
 	clientCreateCmd.Flags().StringVar(&clientID, "client-id", "", "the clientId apps send (required)")
 	clientCreateCmd.Flags().StringVar(&clientName, "name", "", "display name (required)")
 	clientCreateCmd.Flags().StringVar(&clientType, "type", "confidential", "confidential or public")
 	clientCreateCmd.Flags().StringVar(&clientTenant, "tenant", "", "pin the client to one tenant id")
-	clientCreateCmd.Flags().StringVar(&clientSecretFile, "secret-file", "", "new file to write a confidential client's secret to, mode 600")
-	clientCreateCmd.Flags().BoolVar(&clientForce, "force", false, "overwrite --secret-file if it exists")
+	for _, c := range []*cobra.Command{clientCreateCmd, clientRotateCmd} {
+		c.Flags().StringVar(&clientSecretFile, "secret-file", "", "new file to write the secret to, mode 600")
+		c.Flags().BoolVar(&clientForce, "force", false, "overwrite --secret-file if it exists")
+	}
 	for _, c := range []*cobra.Command{clientCreateCmd, clientUpdateCmd} {
 		c.Flags().StringVar(&clientBaseURL, "app-base-url", "", "the site password-reset links open")
 	}
-	clientCmd.AddCommand(clientListCmd, clientShowCmd, clientCreateCmd, clientUpdateCmd)
+	clientCmd.AddCommand(clientListCmd, clientShowCmd, clientCreateCmd, clientUpdateCmd, clientRotateCmd)
 	root.AddCommand(orgCmd, clientCmd)
 }

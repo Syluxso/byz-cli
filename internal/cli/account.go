@@ -16,6 +16,8 @@ import (
 var profileCmd = &cobra.Command{
 	Use:   "profile",
 	Short: "The installs byz knows, and which one is current",
+	Args:  cobra.NoArgs,
+	RunE:  refuseUnknown,
 }
 
 var profileListCmd = &cobra.Command{
@@ -116,6 +118,9 @@ sent to that profile's install.
 		if err := checkToken(p, tok.AccessToken); err != nil {
 			return fmt.Errorf("IAM answered, but not saving the token: %w", err)
 		}
+		if err := checkOperatorClient(p, tok.AccessToken); err != nil {
+			return fmt.Errorf("IAM answered, but not saving the token: %w", err)
+		}
 		claims, _ := api.Peek(tok.AccessToken)
 		exp := claims.ExpiresAt()
 		if exp.IsZero() && tok.ExpiresIn > 0 {
@@ -191,6 +196,10 @@ var whoamiCmd = &cobra.Command{
 			return nil
 		}
 		if err := checkToken(p, cr.AccessToken); err != nil {
+			fmt.Fprintf(out, "token          not usable: %v\n", err)
+			return nil
+		}
+		if err := checkOperatorClient(p, cr.AccessToken); err != nil {
 			fmt.Fprintf(out, "token          not usable: %v\n", err)
 			return nil
 		}

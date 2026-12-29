@@ -237,6 +237,78 @@ func TestLoginRefusesTokenFromAnotherIssuer(t *testing.T) {
 	}
 }
 
+func TestTokenWithoutExpIsNotSent(t *testing.T) {
+	dev := newInstall(t)
+	home(t, "", map[string]*install{"dev": dev})
+	creds := &config.Credentials{Profiles: map[string]config.Credential{
+		"dev": {AccessToken: mint(map[string]any{"iss": dev.IAM(), "client_id": "byz-admin"})},
+	}}
+	if err := creds.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(t, "", "--profile", "dev", "org", "list"); err == nil || !strings.Contains(err.Error(), "no exp") {
+		t.Fatalf("err = %v", err)
+	}
+	if dev.hits() != 0 {
+		t.Fatal("token with no exp was sent")
+	}
+}
+
+func TestTokenFromAnotherClientIsNotSent(t *testing.T) {
+	dev := newInstall(t)
+	home(t, "", map[string]*install{"dev": dev})
+	creds := &config.Credentials{Profiles: map[string]config.Credential{
+		"dev": {AccessToken: mint(map[string]any{
+			"iss": dev.IAM(), "exp": 9_999_999_999, "client_id": "swell-app",
+		})},
+	}}
+	if err := creds.Save(); err != nil {
+		t.Fatal(err)
+	}
+	_, err := run(t, "", "--profile", "dev", "org", "list")
+	if err == nil || !strings.Contains(err.Error(), "login client") {
+		t.Fatalf("err = %v", err)
+	}
+	if dev.hits() != 0 {
+		t.Fatal("token from another client was sent")
+	}
+}
+
+func TestProfileRejectsPublicHTTPAndForeignIssuer(t *testing.T) {
+	dev := newInstall(t)
+	home(t, "", map[string]*install{"dev": dev})
+
+	f, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := f.Profiles["dev"]
+	p.IAM = "http://iam.example.test"
+	f.Profiles["dev"] = p
+	if err := f.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(t, "", "--profile", "dev", "whoami"); err == nil || !strings.Contains(err.Error(), "https") {
+		t.Fatalf("public http: %v", err)
+	}
+	if dev.hits() != 0 {
+		t.Fatal("public http profile made an HTTP call")
+	}
+
+	p.IAM = dev.IAM()
+	p.Issuer = "https://iam.byzantineapp.dev"
+	f.Profiles["dev"] = p
+	if err := f.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(t, "", "--profile", "dev", "whoami"); err == nil || !strings.Contains(err.Error(), "issuer") {
+		t.Fatalf("foreign issuer: %v", err)
+	}
+	if dev.hits() != 0 {
+		t.Fatal("foreign issuer made an HTTP call")
+	}
+}
+
 func TestExpiredTokenIsNotSent(t *testing.T) {
 	dev := newInstall(t)
 	home(t, "", map[string]*install{"dev": dev})
@@ -460,70 +532,215 @@ func TestPayConfigUsesTheOrgsServiceToken(t *testing.T) {
 	}
 }
 
-// ── user ─────────────────────────────────────────────────────────────────────
+// ── user and rotate-secret ───────────────────────────────────────────────────
 
-func TestUserCreateInOrgAndTenant(t *testing.T) {
+func TestUserCreateIsNotACommand(t *testing.T) {
 	dev := newInstall(t)
 	home(t, "", map[string]*install{"dev": dev})
 	login(t, "dev")
-	mustRun(t, "", "--profile", "dev", "org", "create", "--name", "Swell", "--slug", "swell")
-	org := "00000000-0000-0000-0000-000000000001"
-	dev.tenants[org] = []map[string]any{
-		{"id": "t0000000-0000-0000-0000-000000000001", "organizationId": org, "name": "Smith family", "slug": "smith-family", "active": true},
-		{"id": "t0000000-0000-0000-0000-000000000002", "organizationId": org, "name": "Old", "slug": "old", "active": false},
+	before := dev.hits()
+	out, err := run(t, "", "--profile", "dev", "user", "create")
+	if err == nil || !strings.Contains(err.Error(), "unknown command") {
+		t.Fatalf("err = %v\nout:\n%s", err, out)
 	}
-
-	pwFile := filepath.Join(t.TempDir(), "pw")
-	os.WriteFile(pwFile, []byte("correct-horse\n"), 0o600)
-	out := mustRun(t, "", "--profile", "dev", "user", "create", "--org", "swell", "--tenant", "smith-family",
-		"--email", "ada@example.com", "--name", "Ada", "--password-file", pwFile)
-	if strings.Contains(out, "correct-horse") || !strings.Contains(out, "tenant  t0000000-0000-0000-0000-000000000001 (smith-family)") {
-		t.Fatalf("user create:\n%s", out)
+	if dev.hits() != before {
+		t.Fatal("user create made an HTTP call")
 	}
-	got := dev.usersIn[0]
-	if got["password"] != "correct-horse" || got["tenantId"] != "t0000000-0000-0000-0000-000000000001" || got["email"] != "ada@example.com" {
-		t.Fatalf("IAM got %v", got)
+	if len(dev.usersIn) != 0 {
+		t.Fatal("IAM create-user was called")
 	}
-
-	// No tenant: the org only. Password from stdin.
-	out = mustRun(t, "battery-staple\n", "--profile", "dev", "user", "create", "--org", "swell", "--email", "ben@example.com", "--password-stdin")
-	if !strings.Contains(out, "tenant  - (-)") {
-		t.Fatalf("org-only user:\n%s", out)
+	for _, args := range [][]string{
+		{"--profile", "dev", "org", "delete"},
+		{"--profile", "dev", "client", "delete", "swell-api"},
+		{"--profile", "dev", "user", "delete"},
+	} {
+		_, err := run(t, "", args...)
+		if err == nil || !strings.Contains(err.Error(), "unknown command") {
+			t.Fatalf("byz %s: err = %v", strings.Join(args, " "), err)
+		}
 	}
-	if _, has := dev.usersIn[1]["tenantId"]; has {
-		t.Fatal("tenantId sent for an org-only user")
-	}
-
-	// IAM's conflict comes back as an error.
-	if _, err := run(t, "battery-staple\n", "--profile", "dev", "user", "create", "--org", "swell", "--email", "ben@example.com", "--password-stdin"); err == nil || !strings.Contains(err.Error(), "409") {
-		t.Fatalf("duplicate: %v", err)
+	if dev.hits() != before {
+		t.Fatal("a delete command made an HTTP call")
 	}
 }
 
-func TestUserCreateRefusals(t *testing.T) {
+func TestUserPasswordSet(t *testing.T) {
 	dev := newInstall(t)
 	home(t, "", map[string]*install{"dev": dev})
 	login(t, "dev")
 	mustRun(t, "", "--profile", "dev", "org", "create", "--name", "Swell", "--slug", "swell")
-	org := "00000000-0000-0000-0000-000000000001"
-	dev.tenants[org] = []map[string]any{{"id": "t1", "organizationId": org, "slug": "old", "active": false}}
+	id := "11111111-1111-1111-1111-111111111111"
+	pwFile := filepath.Join(t.TempDir(), "pw")
+	os.WriteFile(pwFile, []byte("correct-horse\n"), 0o600)
+	before := len(dev.passwords)
+	out := mustRun(t, "", "--profile", "dev", "user", "password", "--org", "swell", "--user", id, "--password-file", pwFile)
+	if strings.Contains(out, "correct-horse") || !strings.Contains(out, "password set for user "+id) {
+		t.Fatalf("password set:\n%s", out)
+	}
+	if len(dev.passwords) != before+1 || dev.passwords[before]["password"] != "correct-horse" {
+		t.Fatalf("IAM got %v", dev.passwords)
+	}
+	// A short password and a non-id are refused before HTTP.
+	hits := dev.hits()
+	if _, err := run(t, "short\n", "--profile", "dev", "user", "password", "--org", "swell", "--user", id, "--password-stdin"); err == nil {
+		t.Fatal("short password accepted")
+	}
+	if _, err := run(t, "long-enough-pw\n", "--profile", "dev", "user", "password", "--org", "swell", "--user", "ada@example.com", "--password-stdin"); err == nil {
+		t.Fatal("email accepted as a user id")
+	}
+	if dev.hits() != hits {
+		t.Fatal("refused password set made an HTTP call")
+	}
+}
 
-	cases := map[string][]string{
-		"short password":  {"--org", "swell", "--email", "a@b.c", "--password-stdin"},
-		"inactive tenant": {"--org", "swell", "--tenant", "old", "--email", "a@b.c", "--password-stdin"},
-		"unknown tenant":  {"--org", "swell", "--tenant", "nope", "--email", "a@b.c", "--password-stdin"},
-		"no email":        {"--org", "swell", "--password-stdin"},
+func TestRotateSecretWritesANewFile(t *testing.T) {
+	dev := newInstall(t)
+	home(t, "", map[string]*install{"dev": dev})
+	login(t, "dev")
+	mustRun(t, "", "--profile", "dev", "org", "create", "--name", "Swell", "--slug", "swell")
+	dir := t.TempDir()
+	oldFile := filepath.Join(dir, "swell-api.secret")
+	mustRun(t, "", "--profile", "dev", "client", "create", "--org", "swell", "--client-id", "swell-api", "--name", "Swell API", "--secret-file", oldFile)
+
+	before := dev.hits()
+	_, err := run(t, "", "--profile", "dev", "client", "rotate-secret", "--org", "swell", "swell-api", "--secret-file", oldFile)
+	if err == nil || !strings.Contains(err.Error(), "exists") {
+		t.Fatalf("err = %v", err)
 	}
-	for name, args := range cases {
-		stdin := "long-enough-pw\n"
-		if name == "short password" {
-			stdin = "short\n"
+	if dev.hits() != before {
+		t.Fatal("rotate called IAM though the secret file exists")
+	}
+	if b, _ := os.ReadFile(oldFile); strings.TrimSpace(string(b)) != "s3cr3t-swell-api-do-not-print" {
+		t.Fatalf("old file changed: %q", b)
+	}
+
+	newFile := filepath.Join(dir, "swell-api.secret.new")
+	out := mustRun(t, "", "--profile", "dev", "client", "rotate-secret", "--org", "swell", "swell-api", "--secret-file", newFile)
+	if strings.Contains(out, "s3cr3t") || !strings.Contains(out, "written to "+newFile) {
+		t.Fatalf("rotate:\n%s", out)
+	}
+	b, err := os.ReadFile(newFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(b)) != "s3cr3t-rotated-swell-api" {
+		t.Fatalf("new secret %q", b)
+	}
+	st, err := os.Stat(newFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v", st.Mode().Perm())
+	}
+}
+
+func TestLiveStripeKeyRules(t *testing.T) {
+	dev, prod := newInstall(t), newInstall(t)
+	home(t, "", map[string]*install{"dev": dev, "prod": prod})
+	login(t, "prod")
+	mustRun(t, "", "--profile", "prod", "org", "create", "--name", "Swell", "--slug", "swell")
+	secretFile := filepath.Join(t.TempDir(), "swell-api.secret")
+	mustRun(t, "", "--profile", "prod", "client", "create", "--org", "swell", "--client-id", "swell-api", "--name", "Swell API", "--secret-file", secretFile)
+
+	live := filepath.Join(t.TempDir(), "live.key")
+	os.WriteFile(live, []byte("sk_live_example\n"), 0o600)
+	rk := filepath.Join(t.TempDir(), "rk.key")
+	os.WriteFile(rk, []byte("rk_live_example\n"), 0o600)
+
+	devBefore := dev.hits()
+	_, err := run(t, "", "--profile", "dev", "pay", "config", "set", "--client-id", "swell-api", "--secret-file", secretFile, "--secret-key-file", live)
+	if err == nil || !strings.Contains(err.Error(), "dev profile") {
+		t.Fatalf("dev sk_live: %v", err)
+	}
+	_, err = run(t, "", "--profile", "dev", "pay", "config", "set", "--client-id", "swell-api", "--secret-file", secretFile, "--secret-key-file", rk, "--yes")
+	if err == nil || !strings.Contains(err.Error(), "dev profile") {
+		t.Fatalf("dev rk_live --yes: %v", err)
+	}
+	testKey := filepath.Join(t.TempDir(), "test.key")
+	os.WriteFile(testKey, []byte("sk_test_example\n"), 0o600)
+	_, err = run(t, "", "--profile", "dev", "pay", "config", "set", "--client-id", "swell-api", "--secret-file", secretFile, "--secret-key-file", testKey, "--mode", "live")
+	if err == nil || !strings.Contains(err.Error(), "dev profile") {
+		t.Fatalf("dev --mode live: %v", err)
+	}
+	if dev.hits() != devBefore {
+		t.Fatal("dev live key made an HTTP call")
+	}
+
+	prodPay := len(prod.seenAuth("/pay/"))
+	_, err = run(t, "", "--profile", "prod", "pay", "config", "set", "--client-id", "swell-api", "--secret-file", secretFile, "--secret-key-file", testKey, "--mode", "live")
+	if err == nil || !strings.Contains(err.Error(), "--yes") {
+		t.Fatalf("prod --mode live without --yes: %v", err)
+	}
+	if len(prod.seenAuth("/pay/")) != prodPay {
+		t.Fatal("prod --mode live without --yes called pay")
+	}
+	_, err = run(t, "", "--profile", "prod", "pay", "config", "set", "--client-id", "swell-api", "--secret-file", secretFile, "--secret-key-file", live)
+	if err == nil || !strings.Contains(err.Error(), "--yes") {
+		t.Fatalf("prod live without --yes: %v", err)
+	}
+	if len(prod.seenAuth("/pay/")) != prodPay {
+		t.Fatal("prod live without --yes called pay")
+	}
+	out := mustRun(t, "", "--profile", "prod", "pay", "config", "set", "--client-id", "swell-api", "--secret-file", secretFile, "--secret-key-file", live, "--yes")
+	if strings.Contains(out, "sk_live_example") || !strings.Contains(out, "pay config saved") {
+		t.Fatalf("prod live --yes:\n%s", out)
+	}
+}
+
+func TestNoDestructiveCommands(t *testing.T) {
+	banned := []string{"delete", "remove", "destroy", "drop", "deactivate", "purge", "wipe"}
+	var walk func(*cobra.Command)
+	walk = func(c *cobra.Command) {
+		name := c.Name()
+		for _, bad := range banned {
+			if name == bad || strings.Contains(name, bad) {
+				t.Errorf("destructive command %s", c.CommandPath())
+			}
 		}
-		if _, err := run(t, stdin, append([]string{"--profile", "dev", "user", "create"}, args...)...); err == nil {
-			t.Errorf("%s: accepted", name)
+		for _, ch := range c.Commands() {
+			walk(ch)
 		}
 	}
-	if len(dev.usersIn) != 0 {
-		t.Fatalf("IAM create called %d times for refused input", len(dev.usersIn))
+	walk(root)
+}
+
+func TestNoDatabaseDriver(t *testing.T) {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("caller")
+	}
+	rootDir := filepath.Join(filepath.Dir(file), "..", "..")
+	needles := []string{
+		"database/" + "sql",
+		"github.com/" + "jackc/pgx",
+		"github.com/" + "lib/pq",
+		"github.com/" + "go-sql-driver/mysql",
+		"gorm.io/" + "gorm",
+	}
+	err := filepath.Walk(rootDir, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if info.IsDir() && (info.Name() == ".git" || info.Name() == "vendor") {
+			return filepath.SkipDir
+		}
+		if info.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		s := string(b)
+		for _, n := range needles {
+			if strings.Contains(s, n) {
+				t.Errorf("%s contains %s", path, n)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

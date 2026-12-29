@@ -25,16 +25,18 @@ var (
 )
 
 var envCmd = &cobra.Command{
-	Use:   "env [KEY | KEY=VALUE | path]",
+	Use:   "env [KEY | path]",
 	Short: "Read or set a service's env file on this host",
 	Long: `Reads or sets one key in a service's env file, on the host the service runs on.
 No profile and no network: byz edits the file in place.
 
   byz env                    list the keys the file sets (names only)
   byz env KEY                print KEY's value
-  byz env KEY=VALUE          set KEY
-  byz env KEY --stdin        set KEY to stdin's first line (keeps secrets out of shell history)
+  byz env KEY --stdin        set KEY to stdin's first line
   byz env path               print the env file's full path
+
+The value is never KEY=VALUE on the command line: that would put it in
+shell history. A set reads the first line of stdin.
 
 The file is --file, else the service's file under --dir (default /opt/services,
 or $BYZ_SERVICES_DIR): <dir>/<service>/<service>.env, then <dir>/<service>/.env.
@@ -76,15 +78,16 @@ pick up a change (sudo supervisorctl restart <service>).`,
 			return nil
 		}
 
-		key, value, isSet := strings.Cut(args[0], "=")
-		key = strings.TrimSpace(key)
+		if strings.Contains(args[0], "=") {
+			return errors.New("pass the value with --stdin; KEY=VALUE would put it in shell history")
+		}
+		key := strings.TrimSpace(args[0])
 		if !envfile.ValidKey(key) {
 			return fmt.Errorf("%q is not a valid key (letters, digits and _, not starting with a digit)", key)
 		}
+		var value string
+		isSet := false
 		if envStdin {
-			if isSet {
-				return errors.New("give the value as KEY=VALUE or with --stdin, not both")
-			}
 			b, err := io.ReadAll(in)
 			if err != nil {
 				return err
@@ -106,7 +109,12 @@ pick up a change (sudo supervisorctl restart <service>).`,
 			return nil
 		}
 
-		_, had := f.Get(key)
+		existed := true
+		if _, getErr := f.Get(key); errors.Is(getErr, envfile.ErrNotSet) {
+			existed = false
+		} else if getErr != nil {
+			return getErr
+		}
 		changed, err := f.Set(key, value)
 		if err != nil {
 			return err
@@ -121,9 +129,9 @@ pick up a change (sudo supervisorctl restart <service>).`,
 			}
 			return err
 		}
-		verb := "changed"
-		if had != nil {
-			verb = "added"
+		verb := "added"
+		if existed {
+			verb = "changed"
 		}
 		fmt.Fprintf(out, "%s %s in %s (old file: %s.bak)\n", key, verb, path, path)
 		if svc != "" {

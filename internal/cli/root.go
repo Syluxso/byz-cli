@@ -79,8 +79,11 @@ func errNotLoggedIn(p config.Profile) error {
 }
 
 // operator returns the token byz login saved for this profile. It is only
-// ever looked up by the profile's name, and it is refused unless its iss is
-// the profile's issuer and it has not expired. A refusal sends nothing.
+// ever looked up by the profile's name. It is refused unless its iss is the
+// profile's issuer, it has an expiry still in the future, and its client_id
+// is the profile's login client (byz-admin). A refusal sends nothing.
+// Pay's service token does not come through here: that client_id is the
+// org's confidential client, and checkToken is the gate for it.
 func operator(p config.Profile) (string, error) {
 	creds, err := config.LoadCredentials()
 	if err != nil {
@@ -93,10 +96,14 @@ func operator(p config.Profile) (string, error) {
 	if err := checkToken(p, cr.AccessToken); err != nil {
 		return "", err
 	}
+	if err := checkOperatorClient(p, cr.AccessToken); err != nil {
+		return "", err
+	}
 	return cr.AccessToken, nil
 }
 
-// checkToken is the issuer and expiry gate for any token byz will send.
+// checkToken is the issuer and expiry gate for any token byz will send,
+// including a pay service token. A token with no exp is refused.
 func checkToken(p config.Profile, token string) error {
 	c, err := api.Peek(token)
 	if err != nil {
@@ -105,8 +112,24 @@ func checkToken(p config.Profile, token string) error {
 	if c.Issuer != p.Issuer {
 		return fmt.Errorf("token iss %q is not profile %s's issuer %q; refusing to send it", c.Issuer, p.Name, p.Issuer)
 	}
-	if exp := c.ExpiresAt(); !exp.IsZero() && time.Now().After(exp) {
+	if c.Expires == 0 {
+		return fmt.Errorf("token for profile %s has no exp; refusing to send it", p.Name)
+	}
+	if exp := c.ExpiresAt(); time.Now().After(exp) {
 		return fmt.Errorf("token for profile %s expired at %s; run: byz --profile %s login", p.Name, exp.Local().Format(time.RFC3339), p.Name)
+	}
+	return nil
+}
+
+// checkOperatorClient is the allowlist for operator commands: the token
+// must have been issued to the profile's login client.
+func checkOperatorClient(p config.Profile, token string) error {
+	c, err := api.Peek(token)
+	if err != nil {
+		return err
+	}
+	if c.ClientID != p.LoginClient {
+		return fmt.Errorf("token client_id %q is not profile %s's login client %q; refusing to send it", c.ClientID, p.Name, p.LoginClient)
 	}
 	return nil
 }
@@ -165,6 +188,16 @@ func nonEmpty(what, s string) (string, error) {
 		return "", errors.New(what + " is empty")
 	}
 	return s, nil
+}
+
+// refuseUnknown is the RunE for a command that only groups subcommands.
+// Cobra otherwise prints help and exits 0 when the name is not a subcommand,
+// which would make "byz org delete" look successful.
+func refuseUnknown(cmd *cobra.Command, args []string) error {
+	if len(args) > 0 {
+		return fmt.Errorf("unknown command %q for %q", args[0], cmd.CommandPath())
+	}
+	return cmd.Help()
 }
 
 func orDash(s string) string {

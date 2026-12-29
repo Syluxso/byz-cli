@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,7 +16,27 @@ import (
 )
 
 // HTTP is the client every call uses. Tests may swap it.
-var HTTP = &http.Client{Timeout: 30 * time.Second}
+// A request that carries a token is not followed onto another host or
+// onto a different scheme: that would send the token somewhere other
+// than the host that issued it.
+var HTTP = &http.Client{Timeout: 30 * time.Second, CheckRedirect: refuseTokenRedirect}
+
+func refuseTokenRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) == 0 {
+		return nil
+	}
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	prev := via[len(via)-1]
+	if prev.Header.Get("Authorization") == "" {
+		return nil
+	}
+	if req.URL.Scheme != prev.URL.Scheme || !strings.EqualFold(req.URL.Host, prev.URL.Host) {
+		return fmt.Errorf("refusing to send a token from %s to %s", prev.URL, req.URL)
+	}
+	return nil
+}
 
 // Client is one base URL with an optional bearer token.
 type Client struct {

@@ -7,13 +7,11 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-
-	"github.com/Syluxso/byz-cli/internal/api"
 )
 
 // ── tenant ───────────────────────────────────────────────────────────────────
 
-var tenantCmd = &cobra.Command{Use: "tenant", Short: "IAM tenants of an org: the customers inside a product"}
+var tenantCmd = &cobra.Command{Use: "tenant", Short: "IAM tenants of an org: the customers inside a product", Args: cobra.NoArgs, RunE: refuseUnknown}
 
 var tenantOrg string
 
@@ -42,54 +40,40 @@ var tenantListCmd = &cobra.Command{
 	},
 }
 
-// resolveTenant takes a tenant id or slug and returns an active tenant of the org.
-func resolveTenant(ctx context.Context, iam *api.Client, orgID, ref string) (*api.Tenant, error) {
-	list, err := iam.ListTenants(ctx, orgID)
-	if err != nil {
-		return nil, err
-	}
-	for i, t := range list {
-		if strings.EqualFold(t.ID, ref) || (!uuidRe.MatchString(ref) && t.Slug == ref) {
-			if !t.Active {
-				return nil, fmt.Errorf("tenant %q is inactive", ref)
-			}
-			return &list[i], nil
-		}
-	}
-	return nil, fmt.Errorf("no tenant %q in this org", ref)
-}
-
 // ── user ─────────────────────────────────────────────────────────────────────
 
-var userCmd = &cobra.Command{Use: "user", Short: "IAM users of an org"}
+var userCmd = &cobra.Command{
+	Use:   "user",
+	Short: "IAM users of an org",
+	Long:  `byz can set a password for a user who already exists. It has no command that creates or deletes a user: the deployed IAM has no create-user route, and deletes are not an operator action.`,
+	Args:  cobra.NoArgs,
+	RunE:  refuseUnknown,
+}
 
 var (
-	userOrg, userTenant, userEmail, userName, userPasswordFile string
-	userPasswordStdin                                          bool
+	userOrg, userID, userPasswordFile string
+	userPasswordStdin                 bool
 )
 
-var userCreateCmd = &cobra.Command{
-	Use:   "create",
-	Short: "Create a user in an org, or in one of its tenants; the password comes from a prompt, a file or stdin",
-	Long: `Creates an IAM user in the org, optionally placed in a tenant (id or slug).
+var userPasswordCmd = &cobra.Command{
+	Use:   "password",
+	Short: "Set an existing user's password; it comes from a prompt, a file or stdin",
+	Long: `Sets the password of a user who already exists. The user is that user's id.
 The password is prompted for, or read from --password-file or stdin. It is
 never a flag value and never printed.
 
-  byz --profile dev user create --org swell --email ada@example.com --name "Ada"
-  byz --profile dev user create --org swell --tenant smith-family --email ada@example.com --password-file ./pw`,
+  byz --profile dev user password --org swell --user 11111111-1111-1111-1111-111111111111
+  byz --profile dev user password --org swell --user 11111111-1111-1111-1111-111111111111 --password-file ./pw`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		email := strings.TrimSpace(userEmail)
-		if email == "" || !strings.Contains(email, "@") {
-			return errors.New("--email is required")
-		}
-		_, iam, err := iamAs(cmd)
-		if err != nil {
-			return err
+		id := strings.TrimSpace(userID)
+		if !uuidRe.MatchString(id) {
+			return errors.New("--user must be the user's id")
 		}
 		var pw string
+		var err error
 		if userPasswordFile == "" && !userPasswordStdin {
-			pw = promptSecret(cmd, "password for "+email+": ")
+			pw = promptSecret(cmd, "new password: ")
 			if pw == "" {
 				return errors.New("password is empty")
 			}
@@ -99,28 +83,19 @@ never a flag value and never printed.
 		if len(pw) < 8 {
 			return errors.New("password must be at least 8 characters")
 		}
+		_, iam, err := iamAs(cmd)
+		if err != nil {
+			return err
+		}
 		ctx := context.Background()
 		o, err := resolveOrg(ctx, iam, userOrg)
 		if err != nil {
 			return err
 		}
-		in := api.NewUser{Email: email, Password: pw, Name: strings.TrimSpace(userName)}
-		tenantLabel := "-"
-		if ref := strings.TrimSpace(userTenant); ref != "" {
-			t, err := resolveTenant(ctx, iam, o.ID, ref)
-			if err != nil {
-				return err
-			}
-			in.TenantID = t.ID
-			tenantLabel = t.Slug
-		}
-		u, err := iam.CreateUser(ctx, o.ID, in)
-		if err != nil {
+		if err := iam.SetUserPassword(ctx, o.ID, id, pw); err != nil {
 			return err
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "created user in org %s\n", o.Slug)
-		fmt.Fprintf(cmd.OutOrStdout(), "  id      %s\n  email   %s\n  name    %s\n  tenant  %s (%s)\n  active  %t\n",
-			u.ID, u.Email, u.Name, orDash(u.TenantID), tenantLabel, u.Active)
+		fmt.Fprintf(cmd.OutOrStdout(), "password set for user %s in org %s\n", id, o.Slug)
 		return nil
 	},
 }
@@ -129,12 +104,10 @@ func init() {
 	tenantListCmd.Flags().StringVar(&tenantOrg, "org", "", "org id or slug (required)")
 	tenantCmd.AddCommand(tenantListCmd)
 
-	userCreateCmd.Flags().StringVar(&userOrg, "org", "", "org id or slug (required)")
-	userCreateCmd.Flags().StringVar(&userTenant, "tenant", "", "tenant id or slug to place the user in")
-	userCreateCmd.Flags().StringVar(&userEmail, "email", "", "the user's email (required)")
-	userCreateCmd.Flags().StringVar(&userName, "name", "", "display name (IAM uses the email's local part when empty)")
-	userCreateCmd.Flags().StringVar(&userPasswordFile, "password-file", "", "file holding the password")
-	userCreateCmd.Flags().BoolVar(&userPasswordStdin, "password-stdin", false, "read the password from stdin")
-	userCmd.AddCommand(userCreateCmd)
+	userPasswordCmd.Flags().StringVar(&userOrg, "org", "", "org id or slug (required)")
+	userPasswordCmd.Flags().StringVar(&userID, "user", "", "the user's id (required)")
+	userPasswordCmd.Flags().StringVar(&userPasswordFile, "password-file", "", "file holding the new password")
+	userPasswordCmd.Flags().BoolVar(&userPasswordStdin, "password-stdin", false, "read the new password from stdin")
+	userCmd.AddCommand(userPasswordCmd)
 	root.AddCommand(tenantCmd, userCmd)
 }
