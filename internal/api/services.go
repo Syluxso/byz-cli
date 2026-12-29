@@ -106,6 +106,45 @@ func (c *Client) UpdateClient(ctx context.Context, orgID, id, appBaseURL string)
 		map[string]string{"appBaseUrl": appBaseURL}, &out)
 }
 
+// Tenant is IAM's TenantResponse.
+type Tenant struct {
+	ID             string `json:"id"`
+	OrganizationID string `json:"organizationId"`
+	Name           string `json:"name"`
+	Slug           string `json:"slug"`
+	Active         bool   `json:"active"`
+}
+
+func (c *Client) ListTenants(ctx context.Context, orgID string) ([]Tenant, error) {
+	var out []Tenant
+	return out, c.Do(ctx, http.MethodGet, "/api/v1/admin/iam/orgs/"+url.PathEscape(orgID)+"/tenants", nil, &out)
+}
+
+// User is IAM's OperatorUserResponse, which the org-user create returns too.
+type User struct {
+	ID             string    `json:"id"`
+	OrganizationID string    `json:"organizationId"`
+	TenantID       string    `json:"tenantId"`
+	Email          string    `json:"email"`
+	Name           string    `json:"name"`
+	Active         bool      `json:"active"`
+	CreatedAt      time.Time `json:"createdAt"`
+}
+
+// NewUser is IAM's CreateOrgUserRequest.
+type NewUser struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+	Name     string `json:"name,omitempty"`
+	TenantID string `json:"tenantId,omitempty"`
+}
+
+// CreateUser is POST /api/v1/admin/iam/orgs/{orgId}/users (operator only).
+func (c *Client) CreateUser(ctx context.Context, orgID string, in NewUser) (*User, error) {
+	var out User
+	return &out, c.Do(ctx, http.MethodPost, "/api/v1/admin/iam/orgs/"+url.PathEscape(orgID)+"/users", in, &out)
+}
+
 // ── Notifications ────────────────────────────────────────────────────────────
 
 // EmailConfig is notifications' EmailProviderConfigResponse. It never

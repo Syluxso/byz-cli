@@ -25,6 +25,9 @@ type install struct {
 	orgs    []map[string]any
 	clients map[string][]map[string]any // org id -> clients
 	secrets map[string]string           // clientId -> secret
+	tenants map[string][]map[string]any // org id -> tenants
+	users   []map[string]any
+	usersIn []map[string]any
 	email   []map[string]any
 	emailIn []map[string]any
 	pay     []map[string]any
@@ -37,7 +40,7 @@ type seen struct {
 
 func newInstall(t *testing.T) *install {
 	t.Helper()
-	in := &install{t: t, clients: map[string][]map[string]any{}, secrets: map[string]string{}}
+	in := &install{t: t, clients: map[string][]map[string]any{}, secrets: map[string]string{}, tenants: map[string][]map[string]any{}}
 	in.srv = httptest.NewServer(http.HandlerFunc(in.serve))
 	t.Cleanup(in.srv.Close)
 	return in
@@ -194,6 +197,34 @@ func (in *install) serve(w http.ResponseWriter, r *http.Request) {
 			out["clientSecret"] = secret
 		}
 		reply(201, out)
+
+	case strings.HasPrefix(p, "/iam/api/v1/admin/iam/orgs/") && strings.HasSuffix(p, "/tenants"):
+		if !needAuth() {
+			return
+		}
+		org := strings.TrimSuffix(strings.TrimPrefix(p, "/iam/api/v1/admin/iam/orgs/"), "/tenants")
+		list := in.tenants[org]
+		if list == nil {
+			list = []map[string]any{}
+		}
+		reply(200, list)
+
+	case r.Method == "POST" && strings.HasPrefix(p, "/iam/api/v1/admin/iam/orgs/") && strings.HasSuffix(p, "/users"):
+		if !needAuth() {
+			return
+		}
+		org := strings.TrimSuffix(strings.TrimPrefix(p, "/iam/api/v1/admin/iam/orgs/"), "/users")
+		in.usersIn = append(in.usersIn, body)
+		for _, u := range in.users {
+			if u["organizationId"] == org && u["email"] == str("email") {
+				reply(409, map[string]any{"status": 409, "detail": "Email already registered in this organization"})
+				return
+			}
+		}
+		u := map[string]any{"id": fmt.Sprintf("u0000000-0000-0000-0000-%012d", len(in.users)+1), "organizationId": org,
+			"tenantId": body["tenantId"], "email": str("email"), "name": str("name"), "active": true}
+		in.users = append(in.users, u)
+		reply(201, u)
 
 	case p == "/notify/api/v1/admin/email-config":
 		if !needAuth() {

@@ -459,3 +459,71 @@ func TestPayConfigUsesTheOrgsServiceToken(t *testing.T) {
 		t.Fatal("pay called after IAM refused the client")
 	}
 }
+
+// ── user ─────────────────────────────────────────────────────────────────────
+
+func TestUserCreateInOrgAndTenant(t *testing.T) {
+	dev := newInstall(t)
+	home(t, "", map[string]*install{"dev": dev})
+	login(t, "dev")
+	mustRun(t, "", "--profile", "dev", "org", "create", "--name", "Swell", "--slug", "swell")
+	org := "00000000-0000-0000-0000-000000000001"
+	dev.tenants[org] = []map[string]any{
+		{"id": "t0000000-0000-0000-0000-000000000001", "organizationId": org, "name": "Smith family", "slug": "smith-family", "active": true},
+		{"id": "t0000000-0000-0000-0000-000000000002", "organizationId": org, "name": "Old", "slug": "old", "active": false},
+	}
+
+	pwFile := filepath.Join(t.TempDir(), "pw")
+	os.WriteFile(pwFile, []byte("correct-horse\n"), 0o600)
+	out := mustRun(t, "", "--profile", "dev", "user", "create", "--org", "swell", "--tenant", "smith-family",
+		"--email", "ada@example.com", "--name", "Ada", "--password-file", pwFile)
+	if strings.Contains(out, "correct-horse") || !strings.Contains(out, "tenant  t0000000-0000-0000-0000-000000000001 (smith-family)") {
+		t.Fatalf("user create:\n%s", out)
+	}
+	got := dev.usersIn[0]
+	if got["password"] != "correct-horse" || got["tenantId"] != "t0000000-0000-0000-0000-000000000001" || got["email"] != "ada@example.com" {
+		t.Fatalf("IAM got %v", got)
+	}
+
+	// No tenant: the org only. Password from stdin.
+	out = mustRun(t, "battery-staple\n", "--profile", "dev", "user", "create", "--org", "swell", "--email", "ben@example.com", "--password-stdin")
+	if !strings.Contains(out, "tenant  - (-)") {
+		t.Fatalf("org-only user:\n%s", out)
+	}
+	if _, has := dev.usersIn[1]["tenantId"]; has {
+		t.Fatal("tenantId sent for an org-only user")
+	}
+
+	// IAM's conflict comes back as an error.
+	if _, err := run(t, "battery-staple\n", "--profile", "dev", "user", "create", "--org", "swell", "--email", "ben@example.com", "--password-stdin"); err == nil || !strings.Contains(err.Error(), "409") {
+		t.Fatalf("duplicate: %v", err)
+	}
+}
+
+func TestUserCreateRefusals(t *testing.T) {
+	dev := newInstall(t)
+	home(t, "", map[string]*install{"dev": dev})
+	login(t, "dev")
+	mustRun(t, "", "--profile", "dev", "org", "create", "--name", "Swell", "--slug", "swell")
+	org := "00000000-0000-0000-0000-000000000001"
+	dev.tenants[org] = []map[string]any{{"id": "t1", "organizationId": org, "slug": "old", "active": false}}
+
+	cases := map[string][]string{
+		"short password":  {"--org", "swell", "--email", "a@b.c", "--password-stdin"},
+		"inactive tenant": {"--org", "swell", "--tenant", "old", "--email", "a@b.c", "--password-stdin"},
+		"unknown tenant":  {"--org", "swell", "--tenant", "nope", "--email", "a@b.c", "--password-stdin"},
+		"no email":        {"--org", "swell", "--password-stdin"},
+	}
+	for name, args := range cases {
+		stdin := "long-enough-pw\n"
+		if name == "short password" {
+			stdin = "short\n"
+		}
+		if _, err := run(t, stdin, append([]string{"--profile", "dev", "user", "create"}, args...)...); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if len(dev.usersIn) != 0 {
+		t.Fatalf("IAM create called %d times for refused input", len(dev.usersIn))
+	}
+}

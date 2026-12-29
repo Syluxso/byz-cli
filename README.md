@@ -85,6 +85,9 @@ byz profile list | use <name>
 byz login [--email] [--password-stdin] | logout | whoami
 
 byz org list | show <id|slug> | create --name [--slug]
+byz tenant list --org <id|slug>
+byz user create --org <id|slug> [--tenant <id|slug>] --email [--name]
+                [--password-file F | --password-stdin]          (prompted when neither)
 
 byz client list   --org <id|slug>
 byz client show   --org <id|slug> <client-id>
@@ -106,6 +109,7 @@ Secrets never come from a flag value and are never printed:
 - IAM returns a confidential client's secret once. `client create` writes it to
   `--secret-file` (a new file, mode 600) and prints only the path.
   `client show` cannot print it: IAM does not return it again.
+- `user create` takes the password from a prompt, a file or stdin.
 - `email sender set` reads the provider key from a file or stdin. The read-back
   shows `keyHint`, `fromEmail` and `fromName` only.
 - `pay config set` reads the Stripe secret key from a file or stdin. The
@@ -132,6 +136,8 @@ byz --profile dev pay config set --client-id swell-api --secret-file ./swell-api
 | `login` | IAM `POST /api/v1/login` |
 | `whoami` | IAM `GET /api/v1/admin/iam/ping` |
 | `org` | IAM `GET`/`POST /api/v1/admin/iam/orgs` |
+| `tenant list` | IAM `GET /api/v1/admin/iam/orgs/{orgId}/tenants` |
+| `user create` | IAM `POST /api/v1/admin/iam/orgs/{orgId}/users` (needs byz-iam `feat/admin-org-user`) |
 | `client` | IAM `GET`/`POST /api/v1/admin/iam/orgs/{orgId}/clients`, `PATCH .../clients/{id}` |
 | `email sender` | notifications `GET`/`POST /api/v1/admin/email-config` |
 | `pay config` | IAM `POST /api/v1/oauth/token`, then pay `GET`/`POST /api/v1/provider-configs` |
