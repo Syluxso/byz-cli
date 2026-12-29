@@ -1,0 +1,21 @@
+﻿# Binaries
+/byz
+/byz.exe
+*.exe
+*.test
+*.out
+bin/
+
+# Secrets written by byz client create, if run from inside the checkout
+*.secret
+*.key
+*.byz-tmp
+
+# IDE and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Gears local state
+.gears/
