@@ -16,7 +16,16 @@ Rules:
   `byz env` is the one exception: it edits a local env file (`internal/envfile`)
   on the host it runs on and makes no network call.
 - Tokens are looked up by profile name only. Never by host.
+- An operator token is sent only when `iss` is the profile issuer, `exp` is
+  present and still in the future, and `client_id` is the profile login
+  client (`byz-admin`). Pay service tokens are checked for `iss` and `exp` only.
+- Profile URLs are https. http is only for localhost and 127.0.0.1. The
+  issuer host must be the IAM host. A redirect that would carry a token onto
+  another host or scheme is refused.
 - Secrets come from a file or stdin, never a flag value, and are never printed.
+  `byz env` takes a new value from `--stdin` only, never `KEY=VALUE`.
+- No delete, remove, or destroy command. Create and update only.
+- The dev profile refuses a live Stripe key. Any other profile needs `--yes`.
 - No database access. Admin APIs only.
 
 Tests: `go test ./...`. `internal/cli/fake_test.go` is a fake install (IAM,

@@ -120,29 +120,18 @@ func (c *Client) ListTenants(ctx context.Context, orgID string) ([]Tenant, error
 	return out, c.Do(ctx, http.MethodGet, "/api/v1/admin/iam/orgs/"+url.PathEscape(orgID)+"/tenants", nil, &out)
 }
 
-// User is IAM's OperatorUserResponse, which the org-user create returns too.
-type User struct {
-	ID             string    `json:"id"`
-	OrganizationID string    `json:"organizationId"`
-	TenantID       string    `json:"tenantId"`
-	Email          string    `json:"email"`
-	Name           string    `json:"name"`
-	Active         bool      `json:"active"`
-	CreatedAt      time.Time `json:"createdAt"`
+// SetUserPassword is POST /api/v1/admin/iam/orgs/{orgId}/users/{userId}/password.
+// The deployed IAM has this route. It has no route that creates a user.
+func (c *Client) SetUserPassword(ctx context.Context, orgID, userID, password string) error {
+	return c.Do(ctx, http.MethodPost, "/api/v1/admin/iam/orgs/"+url.PathEscape(orgID)+"/users/"+url.PathEscape(userID)+"/password",
+		map[string]string{"password": password}, nil)
 }
 
-// NewUser is IAM's CreateOrgUserRequest.
-type NewUser struct {
-	Email    string `json:"email"`
-	Password string `json:"password"`
-	Name     string `json:"name,omitempty"`
-	TenantID string `json:"tenantId,omitempty"`
-}
-
-// CreateUser is POST /api/v1/admin/iam/orgs/{orgId}/users (operator only).
-func (c *Client) CreateUser(ctx context.Context, orgID string, in NewUser) (*User, error) {
-	var out User
-	return &out, c.Do(ctx, http.MethodPost, "/api/v1/admin/iam/orgs/"+url.PathEscape(orgID)+"/users", in, &out)
+// RotateClientSecret is POST .../clients/{id}/rotate-secret. id is the row
+// id. The new secret is on the response once.
+func (c *Client) RotateClientSecret(ctx context.Context, orgID, id string) (*IAMClient, error) {
+	var out IAMClient
+	return &out, c.Do(ctx, http.MethodPost, "/api/v1/admin/iam/orgs/"+url.PathEscape(orgID)+"/clients/"+url.PathEscape(id)+"/rotate-secret", nil, &out)
 }
 
 // ── Notifications ────────────────────────────────────────────────────────────

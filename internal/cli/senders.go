@@ -10,12 +10,13 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Syluxso/byz-cli/internal/api"
+	"github.com/Syluxso/byz-cli/internal/config"
 )
 
 // ── email ────────────────────────────────────────────────────────────────────
 
-var emailCmd = &cobra.Command{Use: "email", Short: "Email through byz-notifications"}
-var senderCmd = &cobra.Command{Use: "sender", Short: "The provider and from-address an org's mail goes out with"}
+var emailCmd = &cobra.Command{Use: "email", Short: "Email through byz-notifications", Args: cobra.NoArgs, RunE: refuseUnknown}
+var senderCmd = &cobra.Command{Use: "sender", Short: "The provider and from-address an org's mail goes out with", Args: cobra.NoArgs, RunE: refuseUnknown}
 
 var (
 	senderOrg, senderProvider, senderFromEmail, senderFromName, senderBrand, senderKeyFile string
@@ -109,10 +110,12 @@ func printSender(cmd *cobra.Command, c *api.EmailConfig) {
 
 // ── pay ──────────────────────────────────────────────────────────────────────
 
-var payCmd = &cobra.Command{Use: "pay", Short: "byz-pay provider settings for an org"}
+var payCmd = &cobra.Command{Use: "pay", Short: "byz-pay provider settings for an org", Args: cobra.NoArgs, RunE: refuseUnknown}
 var payConfigCmd = &cobra.Command{
 	Use:   "config",
 	Short: "An org's Stripe keys in byz-pay",
+	Args:  cobra.NoArgs,
+	RunE:  refuseUnknown,
 	Long: `byz-pay takes provider keys only from a service token, and pins them to that
 token's org. So these commands sign in as the org's confidential client
 (--client-id and its --secret-file, as written by byz client create) through
@@ -122,7 +125,7 @@ sent to pay.`,
 
 var (
 	payClientID, payClientSecretFile, payMode, payTenant, payKeyFile, payPublishable, payWebhookFile string
-	payKeyStdin                                                                                      bool
+	payKeyStdin, payYes                                                                              bool
 )
 
 // payAs signs in as the org's confidential client on this profile.
@@ -131,6 +134,13 @@ func payAs(cmd *cobra.Command) (*api.Client, api.Claims, error) {
 	if err != nil {
 		return nil, api.Claims{}, err
 	}
+	return payWith(cmd, p)
+}
+
+// payWith mints the service token. The caller has already printed the profile.
+// checkToken applies (iss and exp). The login-client allowlist does not:
+// this token's client_id is the org's confidential client, not byz-admin.
+func payWith(cmd *cobra.Command, p config.Profile) (*api.Client, api.Claims, error) {
 	if strings.TrimSpace(payClientID) == "" || payClientSecretFile == "" {
 		return nil, api.Claims{}, errors.New("--client-id and --secret-file name the org's confidential client")
 	}
@@ -168,11 +178,18 @@ var payConfigSetCmd = &cobra.Command{
 		if payMode != "" && payMode != "test" && payMode != "live" {
 			return errors.New("--mode must be test or live")
 		}
-		pay, _, err := payAs(cmd)
+		p, err := target(cmd)
 		if err != nil {
 			return err
 		}
 		key, err := readSecret(cmd, "Stripe secret key", payKeyFile, payKeyStdin)
+		if err != nil {
+			return err
+		}
+		if err := refuseLiveStripe(p.Name, payMode, key, payYes); err != nil {
+			return err
+		}
+		pay, _, err := payWith(cmd, p)
 		if err != nil {
 			return err
 		}
@@ -220,6 +237,24 @@ var payConfigListCmd = &cobra.Command{
 	},
 }
 
+// refuseLiveStripe stops a live key before any pay call. The dev profile
+// never takes one. Any other profile takes one only with --yes. A key is
+// live when --mode is live or the secret starts with sk_live_ or rk_live_,
+// including when --mode is left empty.
+func refuseLiveStripe(profile, mode, key string, yes bool) error {
+	live := mode == "live" || strings.HasPrefix(key, "sk_live_") || strings.HasPrefix(key, "rk_live_")
+	if !live {
+		return nil
+	}
+	if profile == "dev" {
+		return errors.New("refusing a live Stripe key on the dev profile")
+	}
+	if !yes {
+		return fmt.Errorf("saving a live Stripe key on profile %s needs --yes", profile)
+	}
+	return nil
+}
+
 func printPayConfig(cmd *cobra.Command, c *api.PayConfig) {
 	fmt.Fprintf(cmd.OutOrStdout(), "  id             %s\n  mode           %s\n  tenant         %s\n  secretKeyHint  %s\n  publishable    %s\n  webhookSecret  %t\n  webhookPath    %s\n",
 		c.ID, c.Mode, orDash(c.TenantID), orDash(c.SecretKeyHint), orDash(c.PublishableKey), c.HasWebhookSecret, orDash(c.WebhookPath))
@@ -248,6 +283,7 @@ func init() {
 	payConfigSetCmd.Flags().BoolVar(&payKeyStdin, "secret-key-stdin", false, "read the Stripe secret key from stdin")
 	payConfigSetCmd.Flags().StringVar(&payPublishable, "publishable-key", "", "Stripe publishable key (pk_), not a secret")
 	payConfigSetCmd.Flags().StringVar(&payWebhookFile, "webhook-secret-file", "", "file holding the Stripe webhook signing secret (whsec_)")
+	payConfigSetCmd.Flags().BoolVar(&payYes, "yes", false, "confirm saving a live Stripe key (refused on the dev profile)")
 	payConfigCmd.AddCommand(payConfigSetCmd, payConfigListCmd)
 	payCmd.AddCommand(payConfigCmd)
 	root.AddCommand(emailCmd, payCmd)

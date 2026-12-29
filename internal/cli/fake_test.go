@@ -22,16 +22,17 @@ type install struct {
 	requests []seen
 	issuer   string // iss on tokens it mints; default the IAM URL
 
-	orgs    []map[string]any
-	clients map[string][]map[string]any // org id -> clients
-	secrets map[string]string           // clientId -> secret
-	tenants map[string][]map[string]any // org id -> tenants
-	users   []map[string]any
-	usersIn []map[string]any
-	email   []map[string]any
-	emailIn []map[string]any
-	pay     []map[string]any
-	payIn   []map[string]any
+	orgs      []map[string]any
+	clients   map[string][]map[string]any // org id -> clients
+	secrets   map[string]string           // clientId -> secret
+	tenants   map[string][]map[string]any // org id -> tenants
+	users     []map[string]any
+	usersIn   []map[string]any
+	passwords []map[string]any
+	email     []map[string]any
+	emailIn   []map[string]any
+	pay       []map[string]any
+	payIn     []map[string]any
 }
 
 type seen struct {
@@ -208,6 +209,48 @@ func (in *install) serve(w http.ResponseWriter, r *http.Request) {
 			list = []map[string]any{}
 		}
 		reply(200, list)
+
+	case r.Method == "POST" && strings.Contains(p, "/clients/") && strings.HasSuffix(p, "/rotate-secret"):
+		if !needAuth() {
+			return
+		}
+		rest := strings.TrimPrefix(p, "/iam/api/v1/admin/iam/orgs/")
+		parts := strings.Split(rest, "/")
+		if len(parts) != 4 {
+			reply(404, map[string]any{"status": 404, "detail": "no route " + r.Method + " " + p})
+			return
+		}
+		org, id := parts[0], parts[2]
+		var found map[string]any
+		for _, c := range in.clients[org] {
+			if c["id"] == id {
+				found = c
+			}
+		}
+		if found == nil {
+			reply(404, map[string]any{"status": 404, "detail": "no client"})
+			return
+		}
+		cid, _ := found["clientId"].(string)
+		secret := "s3cr3t-rotated-" + cid
+		in.secrets[cid] = secret
+		out := map[string]any{}
+		for k, v := range found {
+			out[k] = v
+		}
+		out["clientSecret"] = secret
+		reply(200, out)
+
+	case r.Method == "POST" && strings.Contains(p, "/users/") && strings.HasSuffix(p, "/password"):
+		if !needAuth() {
+			return
+		}
+		in.passwords = append(in.passwords, body)
+		if str("password") == "" {
+			reply(400, map[string]any{"status": 400, "detail": "password is required"})
+			return
+		}
+		reply(200, map[string]any{})
 
 	case r.Method == "POST" && strings.HasPrefix(p, "/iam/api/v1/admin/iam/orgs/") && strings.HasSuffix(p, "/users"):
 		if !needAuth() {

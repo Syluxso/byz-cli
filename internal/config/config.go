@@ -174,16 +174,48 @@ func (f *File) Names() ([]string, error) {
 }
 
 func (p Profile) check() error {
-	for field, v := range map[string]string{"iam": p.IAM, "notifications": p.Notifications, "pay": p.Pay} {
+	for field, v := range map[string]string{
+		"iam": p.IAM, "notifications": p.Notifications, "pay": p.Pay, "issuer": p.Issuer,
+	} {
 		if v == "" {
 			return fmt.Errorf("profile %s has no %s URL", p.Name, field)
 		}
-		u, err := url.Parse(v)
-		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-			return fmt.Errorf("profile %s: %s URL %q is not an http(s) URL", p.Name, field, v)
+		if err := checkURL(p.Name, field, v); err != nil {
+			return err
 		}
 	}
+	iam, _ := url.Parse(p.IAM)
+	iss, _ := url.Parse(p.Issuer)
+	if !sameOrigin(iam, iss) {
+		return fmt.Errorf("profile %s: issuer %q is not the IAM host %q; a token is only sent to the host that issued it", p.Name, p.Issuer, p.IAM)
+	}
 	return nil
+}
+
+// checkURL allows https everywhere. http is only for localhost and
+// 127.0.0.1, which is how a local IAM and the test install are reached.
+func checkURL(name, field, v string) error {
+	u, err := url.Parse(v)
+	if err != nil || u.Host == "" || !allowedScheme(u) {
+		return fmt.Errorf("profile %s: %s URL %q must be https (http only for localhost)", name, field, v)
+	}
+	return nil
+}
+
+func allowedScheme(u *url.URL) bool {
+	switch u.Scheme {
+	case "https":
+		return true
+	case "http":
+		h := u.Hostname()
+		return h == "localhost" || h == "127.0.0.1" || h == "::1"
+	default:
+		return false
+	}
+}
+
+func sameOrigin(a, b *url.URL) bool {
+	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host)
 }
 
 func trim(s string) string { return strings.TrimRight(strings.TrimSpace(s), "/") }
