@@ -13,6 +13,8 @@ Operator CLI for a Byzantine install. Read README.md first.
 Rules:
 
 - No profile means exit 1 and no HTTP call. Never add a default profile.
+  `byz env` is the one exception: it edits a local env file (`internal/envfile`)
+  on the host it runs on and makes no network call.
 - Tokens are looked up by profile name only. Never by host.
 - Secrets come from a file or stdin, never a flag value, and are never printed.
 - No database access. Admin APIs only.

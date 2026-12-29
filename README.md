@@ -102,6 +102,8 @@ byz email sender show --org <id|slug>
 byz pay config set  --client-id --secret-file F (--secret-key-file F | --secret-key-stdin)
                     [--mode test|live] [--publishable-key pk_...] [--webhook-secret-file F] [--tenant]
 byz pay config list --client-id --secret-file F
+
+byz env [KEY | KEY=VALUE | path] [-s service] [--dir D] [--file F] [--stdin]
 ```
 
 Secrets never come from a flag value and are never printed:
@@ -114,6 +116,41 @@ Secrets never come from a flag value and are never printed:
   shows `keyHint`, `fromEmail` and `fromName` only.
 - `pay config set` reads the Stripe secret key from a file or stdin. The
   read-back shows `secretKeyHint` only.
+
+### Env files on the host: byz env
+
+`byz env` runs on the box a service runs on and edits that service's env
+file directly. It needs no profile and makes no network call.
+
+```text
+byz env                    list the keys the file sets (names only)
+byz env KEY                print KEY's value
+byz env KEY=VALUE          set KEY
+byz env KEY --stdin        set KEY to stdin's first line (keeps a secret out of shell history)
+byz env path               print the env file's full path
+```
+
+The file is `--file`, else the service's file under `--dir` (default
+`/opt/services`, or `$BYZ_SERVICES_DIR`): `<dir>/<service>/<service>.env`, then
+`<dir>/<service>/.env`. The service is `--service`/`-s`, else `$BYZ_SERVICE`,
+else the folder you are in when it is under `<dir>`:
+
+```bash
+cd /opt/services/byz-pay
+sudo byz env PORT                 # 8231
+sudo byz env PAY_DEFAULT_MODE=live
+sudo byz env -s iam path          # /opt/services/iam/iam.env or /opt/services/iam/.env
+```
+
+A set rewrites only that key's line (a new key is appended), keeps the old file
+as `<file>.bak`, swaps the new file in with a rename, and keeps the file's mode
+and owner. Values are quoted so `start.sh` (`set -a; . file`) reads back exactly
+what was set. The service reads its env only at start, so byz prints the
+`supervisorctl restart` to run. Env files are root-only: run byz with `sudo`.
+
+byz does not create an env file. A Spring Boot service is covered when its
+start script sources an env file the same way. If its settings live in the
+supervisor config instead, point `--file` at a sourced file or move them into one.
 
 ### Why pay takes a client, not your login
 
