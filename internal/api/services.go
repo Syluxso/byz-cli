@@ -167,6 +167,30 @@ func (c *Client) SetEmailSender(ctx context.Context, in EmailSender) (*EmailConf
 	return &out, c.Do(ctx, http.MethodPost, "/api/v1/admin/email-config", in, &out)
 }
 
+// InAppNotification is what POST /api/v1/notifications/in-app returns.
+type InAppNotification struct {
+	ID      string `json:"id"`
+	UserID  string `json:"userId"`
+	Title   string `json:"title"`
+	Message string `json:"message"`
+}
+
+// InAppInput is the body of POST /api/v1/notifications/in-app.
+// Data is the extra JSON object; title and message are the visible text.
+type InAppInput struct {
+	OrganizationID string         `json:"organizationId"`
+	UserID         string         `json:"userId"`
+	Title          string         `json:"title"`
+	Message        string         `json:"message"`
+	Data           map[string]any `json:"data,omitempty"`
+	Source         string         `json:"source,omitempty"`
+}
+
+func (c *Client) CreateInApp(ctx context.Context, in InAppInput) (*InAppNotification, error) {
+	var out InAppNotification
+	return &out, c.Do(ctx, http.MethodPost, "/api/v1/notifications/in-app", in, &out)
+}
+
 // ── Pay ──────────────────────────────────────────────────────────────────────
 
 // PayConfig is byz-pay's public view of a provider config. It never

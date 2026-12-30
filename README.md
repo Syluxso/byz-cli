@@ -196,6 +196,7 @@ byz --profile dev pay config set --client-id swell-api --secret-file ./swell-api
 | `user password` | IAM `POST /api/v1/admin/iam/orgs/{orgId}/users/{userId}/password` |
 | `client` | IAM `GET`/`POST /api/v1/admin/iam/orgs/{orgId}/clients`, `PATCH .../clients/{id}`, `POST .../clients/{id}/rotate-secret` |
 | `email sender` | notifications `GET`/`POST /api/v1/admin/email-config` |
+| `notification` | notifications `POST /api/v1/notifications/in-app` |
 | `pay config` | IAM `POST /api/v1/oauth/token`, then pay `GET`/`POST /api/v1/provider-configs` |
 
 byz never opens a database.
@@ -204,9 +205,8 @@ byz never opens a database.
 
 - The first operator on a fresh IAM. That stays a one-time local bootstrap.
   Every install still needs a public `byz-admin` client before `byz login` works.
-- IAM itself does not yet reject an admin call whose token was issued to some
-  other client. byz refuses to send such a token. The server should too.
-  After it, `byz login` and IAM's operator create endpoint cover the rest.
+- IAM rejects `/api/v1/admin` unless the token client is `byz-admin`. byz
+  already refuses to send any other client on operator commands.
 - `notifications.dev.byzantineapp.dev` has no DNS record or certificate yet, so
   `email` commands on the dev profile fail until it does.
 
