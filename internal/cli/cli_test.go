@@ -97,6 +97,7 @@ func TestNoProfileStopsBeforeAnyHTTP(t *testing.T) {
 		{"org", "create", "--name", "Swell"},
 		{"client", "list", "--org", "swell"},
 		{"email", "sender", "show", "--org", "swell"},
+		{"notification", "--user", "11111111-1111-1111-1111-111111111111", "--org", "swell"},
 		{"pay", "config", "list", "--client-id", "x", "--secret-file", "nope"},
 	} {
 		_, err := run(t, "pw\n", args...)
@@ -685,6 +686,70 @@ func TestLiveStripeKeyRules(t *testing.T) {
 	out := mustRun(t, "", "--profile", "prod", "pay", "config", "set", "--client-id", "swell-api", "--secret-file", secretFile, "--secret-key-file", live, "--yes")
 	if strings.Contains(out, "sk_live_example") || !strings.Contains(out, "pay config saved") {
 		t.Fatalf("prod live --yes:\n%s", out)
+	}
+}
+
+func TestNotificationDefaultsToHelloWorld(t *testing.T) {
+	dev := newInstall(t)
+	home(t, "", map[string]*install{"dev": dev})
+	login(t, "dev")
+	mustRun(t, "", "--profile", "dev", "org", "create", "--name", "Swell", "--slug", "swell")
+	user := "22222222-2222-2222-2222-222222222222"
+	out := mustRun(t, "", "--profile", "dev", "notification", "--user-uuid", user, "--org", "swell")
+	if !strings.Contains(out, "sent ") || !strings.Contains(out, "title    Hello") || !strings.Contains(out, "message  hello world") {
+		t.Fatalf("default send:\n%s", out)
+	}
+	if len(dev.notes) != 1 {
+		t.Fatalf("notes = %d", len(dev.notes))
+	}
+	got := dev.notes[0]
+	if got["userId"] != user || got["title"] != "Hello" || got["message"] != "hello world" || got["data"] != nil {
+		t.Fatalf("body = %#v", got)
+	}
+	if got["organizationId"] != "00000000-0000-0000-0000-000000000001" {
+		t.Fatalf("org = %v", got["organizationId"])
+	}
+}
+
+func TestNotificationDataKeepsExtraFields(t *testing.T) {
+	dev := newInstall(t)
+	home(t, "", map[string]*install{"dev": dev})
+	login(t, "dev")
+	mustRun(t, "", "--profile", "dev", "org", "create", "--name", "Swell", "--slug", "swell")
+	user := "22222222-2222-2222-2222-222222222222"
+	raw := `{"title":"Lane 3","body":"<b>on deck</b>","html":true}`
+	out := mustRun(t, "", "--profile", "dev", "notification", "--user", user, "--org", "swell", "--data", raw)
+	if !strings.Contains(out, "title    Lane 3") || !strings.Contains(out, "message  <b>on deck</b>") {
+		t.Fatalf("data send:\n%s", out)
+	}
+	data, _ := dev.notes[0]["data"].(map[string]any)
+	if data["html"] != true {
+		t.Fatalf("data = %#v", dev.notes[0]["data"])
+	}
+	if _, ok := data["title"]; ok {
+		t.Fatal("title was copied into data")
+	}
+	if _, ok := data["body"]; ok {
+		t.Fatal("body was copied into data")
+	}
+}
+
+func TestNotificationRejectsBadInputBeforeHTTP(t *testing.T) {
+	dev := newInstall(t)
+	home(t, "", map[string]*install{"dev": dev})
+	login(t, "dev")
+	before := dev.hits()
+	if _, err := run(t, "", "--profile", "dev", "notification", "--org", "swell"); err == nil {
+		t.Fatal("missing user accepted")
+	}
+	if _, err := run(t, "", "--profile", "dev", "notification", "--user", "ada@example.com", "--org", "swell"); err == nil {
+		t.Fatal("email accepted as a user id")
+	}
+	if _, err := run(t, "", "--profile", "dev", "notification", "--user", "22222222-2222-2222-2222-222222222222", "--org", "swell", "--data", "{title:hi}"); err == nil {
+		t.Fatal("javascript object accepted")
+	}
+	if dev.hits() != before {
+		t.Fatal("rejected notification called the install")
 	}
 }
 

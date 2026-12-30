@@ -31,6 +31,7 @@ type install struct {
 	passwords []map[string]any
 	email     []map[string]any
 	emailIn   []map[string]any
+	notes     []map[string]any
 	pay       []map[string]any
 	payIn     []map[string]any
 }
@@ -268,6 +269,22 @@ func (in *install) serve(w http.ResponseWriter, r *http.Request) {
 			"tenantId": body["tenantId"], "email": str("email"), "name": str("name"), "active": true}
 		in.users = append(in.users, u)
 		reply(201, u)
+
+	case r.Method == "POST" && p == "/notify/api/v1/notifications/in-app":
+		if !needAuth() {
+			return
+		}
+		if str("userId") == "" || str("title") == "" || str("message") == "" || str("organizationId") == "" {
+			reply(400, map[string]any{"status": 400, "detail": "title and message are required"})
+			return
+		}
+		n := map[string]any{
+			"id":             fmt.Sprintf("n0000000-0000-0000-0000-%012d", len(in.notes)+1),
+			"organizationId": str("organizationId"), "userId": str("userId"),
+			"title": str("title"), "message": str("message"), "data": body["data"], "source": str("source"),
+		}
+		in.notes = append(in.notes, n)
+		reply(201, n)
 
 	case p == "/notify/api/v1/admin/email-config":
 		if !needAuth() {
